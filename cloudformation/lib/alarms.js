@@ -10,49 +10,54 @@ function topic(urgency) {
     };
 }
 
+function policy(name) {
+    return {
+        Type: 'AWS::SNS::TopicPolicy',
+        Properties: {
+            Topics: [cf.ref(name)],
+            PolicyDocument: {
+                Version: '2012-10-17',
+                Statement: [{
+                    Sid: 'Account',
+                    Effect: 'Allow',
+                    Principal: {
+                        AWS: cf.join(['arn:', cf.partition, ':iam::', cf.accountId, ':root'])
+                    },
+                    Action: [
+                        'sns:Publish',
+                        'sns:Subscribe',
+                        'sns:GetTopicAttributes',
+                        'sns:ListSubscriptionsByTopic'
+                    ],
+                    Resource: cf.ref(name)
+                },{
+                    Sid: 'Services',
+                    Effect: 'Allow',
+                    Principal: {
+                        Service: [
+                            'cloudwatch.amazonaws.com',
+                            'events.amazonaws.com'
+                        ]
+                    },
+                    Action: 'sns:Publish',
+                    Resource: cf.ref(name),
+                    Condition: {
+                        StringEquals: {
+                            'aws:SourceAccount': cf.accountId
+                        }
+                    }
+                }]
+            }
+        }
+    };
+}
+
 export default {
     Resources: {
         AlarmTopicHigh: topic('high'),
         AlarmTopicLow: topic('low'),
-        AlarmTopicPolicy: {
-            Type: 'AWS::SNS::TopicPolicy',
-            Properties: {
-                Topics: [cf.ref('AlarmTopicHigh'), cf.ref('AlarmTopicLow')],
-                PolicyDocument: {
-                    Version: '2012-10-17',
-                    Statement: [{
-                        Sid: 'Account',
-                        Effect: 'Allow',
-                        Principal: {
-                            AWS: cf.join(['arn:', cf.partition, ':iam::', cf.accountId, ':root'])
-                        },
-                        Action: [
-                            'sns:Publish',
-                            'sns:Subscribe',
-                            'sns:GetTopicAttributes',
-                            'sns:ListSubscriptionsByTopic'
-                        ],
-                        Resource: [cf.ref('AlarmTopicHigh'), cf.ref('AlarmTopicLow')]
-                    },{
-                        Sid: 'Services',
-                        Effect: 'Allow',
-                        Principal: {
-                            Service: [
-                                'cloudwatch.amazonaws.com',
-                                'events.amazonaws.com'
-                            ]
-                        },
-                        Action: 'sns:Publish',
-                        Resource: [cf.ref('AlarmTopicHigh'), cf.ref('AlarmTopicLow')],
-                        Condition: {
-                            StringEquals: {
-                                'aws:SourceAccount': cf.accountId
-                            }
-                        }
-                    }]
-                }
-            }
-        }
+        AlarmTopicHighPolicy: policy('AlarmTopicHigh'),
+        AlarmTopicLowPolicy: policy('AlarmTopicLow')
     },
     Outputs: {
         AlarmTopicHigh: {

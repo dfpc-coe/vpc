@@ -12,6 +12,10 @@
 
 ### Pending Release
 
+### v2.22.1
+
+- :bug: Give each alarm SNS Topic its own policy, as SNS rejects a policy statement that names more than one topic and the `v2.22.0` stack update rolled back
+
 ### v2.22.0
 
 - :tada: Add `-alarms-high` and `-alarms-low` SNS Topics, exported under those names, for alarms that do not belong to a single service. CloudWatch Alarms and EventBridge rules of the account can publish to them
