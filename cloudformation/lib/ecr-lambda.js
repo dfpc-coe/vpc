@@ -58,6 +58,14 @@ export default {
                             Resource: '*'
                         }, {
                             Effect: 'Allow',
+                            Action: 'lambda:ListFunctions',
+                            Resource: '*'
+                        }, {
+                            Effect: 'Allow',
+                            Action: 'lambda:GetFunction',
+                            Resource: cf.join(['arn:', cf.partition, ':lambda:', cf.region, ':', cf.accountId, ':function:*'])
+                        }, {
+                            Effect: 'Allow',
                             Action: [
                                 'ecr:DescribeImages',
                                 'ecr:BatchGetImage',
@@ -73,7 +81,7 @@ export default {
         ECRActiveTaggerFunction: {
             Type: 'AWS::Lambda::Function',
             Properties: {
-                Description: 'Tag in-use ECR images with active-* tags and remove stale active tags',
+                Description: 'Tag ECR images in use by ECS services and Lambda functions with active-* tags and remove stale active tags',
                 FunctionName: cf.join([cf.stackName, '-ecr-active']),
                 Handler: 'index.handler',
                 MemorySize: 256,

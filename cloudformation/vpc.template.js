@@ -39,6 +39,19 @@ export default cf.merge({
                 Description: 'TAK Server Application Stack'
             }
         },
+        LDAPHostedZone: {
+            Type: 'AWS::Route53::HostedZone',
+            Properties: {
+                Name: cf.join(['ldap.', cf.ref('HostedZoneName')]),
+                HostedZoneConfig: {
+                    Comment: cf.join(' ', [cf.stackName, 'Private zone for the internal LDAP name'])
+                },
+                VPCs: [{
+                    VPCId: cf.ref('VPC'),
+                    VPCRegion: cf.region
+                }]
+            }
+        },
         ApplicationAssociation: {
             Type: 'AWS::ServiceCatalogAppRegistry::ResourceAssociation',
             DependsOn: 'Application',
@@ -70,6 +83,13 @@ export default cf.merge({
                 Name: cf.join([cf.stackName, '-hosted-zone-id'])
             },
             Value: cf.ref('HostedZoneID')
+        },
+        LDAPHostedZoneID: {
+            Description: 'Private HostedZoneID for the ldap name, resolvable only inside the VPC',
+            Export: {
+                Name: cf.join([cf.stackName, '-ldap-hosted-zone-id'])
+            },
+            Value: cf.ref('LDAPHostedZone')
         }
     }
 }, VPC, KMS, Connect, ELBLogs, ECSCluster, ECR, ECRLambda, ACM, CloudFormation, Batch);

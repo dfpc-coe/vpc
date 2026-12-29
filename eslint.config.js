@@ -50,6 +50,7 @@ export default [
         },
         rules: {
             "n/no-extraneous-require": "off",
+            "n/no-unpublished-require": "off",
             "no-undef": "off",
             "strict": "off"
         }

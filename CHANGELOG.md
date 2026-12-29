@@ -12,6 +12,14 @@
 
 ### Pending Release
 
+### v2.20.0
+
+- :rocket: The active tagger also tags images used by Lambda functions (`active-lambda-<function>`) in the stack's ECR repositories, so the lifecycle policy no longer expires them
+
+### v2.19.0
+
+- :tada: Add a private Hosted Zone for `ldap.<HostedZoneName>`, associated with the VPC and exported as `-ldap-hosted-zone-id`, so the internal LDAP record no longer has to be published in the public Hosted Zone. Inside the VPC the name resolves from this zone as soon as it exists - deploy the auth-infra release that writes the record to it immediately afterwards
+
 ### v2.18.0
 
 - :tada: Add a `-frontend` ECR Repository for the COTAK frontend image, covered by the active tagger

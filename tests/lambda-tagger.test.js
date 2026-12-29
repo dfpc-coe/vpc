@@ -10,6 +10,7 @@ import sinon from 'sinon';
 const require = createRequire(import.meta.url);
 const ecsSdk = require('@aws-sdk/client-ecs');
 const ecrSdk = require('@aws-sdk/client-ecr');
+const lambdaSdk = require('@aws-sdk/client-lambda');
 
 const sourceUrl = new URL('../src/lambda-tagger.js', import.meta.url);
 const sourcePath = fileURLToPath(sourceUrl);
@@ -51,6 +52,7 @@ function setupTest(t, env) {
     return {
         ecsSend: sandbox.stub(ecsSdk.ECSClient.prototype, 'send'),
         ecrSend: sandbox.stub(ecrSdk.ECRClient.prototype, 'send'),
+        lambdaSend: sandbox.stub(lambdaSdk.LambdaClient.prototype, 'send').resolves({ Functions: [] }),
         handler: loadLambdaTagger(env)
     };
 }
@@ -190,6 +192,7 @@ test('reconciles active tags, sanitizes names, and removes stale legacy tags', a
     const result = await handler();
 
     assert.deepEqual(normalize(result), {
+        functions: 0,
         repositories: 1,
         removed: 1,
         services: 2,
@@ -307,6 +310,7 @@ test('skips updates when digest-based image references already match active tags
     const result = await handler();
 
     assert.deepEqual(normalize(result), {
+        functions: 0,
         repositories: 1,
         removed: 0,
         services: 1,
@@ -359,6 +363,7 @@ test('deletes stale active tags in batches of one hundred', async (t) => {
     const result = await handler();
 
     assert.deepEqual(normalize(result), {
+        functions: 0,
         repositories: 1,
         removed: 101,
         services: 0,
@@ -369,4 +374,171 @@ test('deletes stale active tags in batches of one hundred', async (t) => {
     assert.equal(deleteBatches[1].length, 1);
     assert.deepEqual(normalize(deleteBatches[0][0]), { imageTag: 'active-stale-0' });
     assert.deepEqual(normalize(deleteBatches[1][0]), { imageTag: 'active-stale-100' });
+});
+
+test('tags images of Lambda functions and skips images that are gone', async (t) => {
+    const putImageInputs = [];
+    const deleteInputs = [];
+    const functionLookups = [];
+
+    const { ecsSend, ecrSend, lambdaSend, handler } = setupTest(t, {
+        CLUSTER_NAME: 'tak-cluster',
+        REPOSITORIES: 'stack-takserver'
+    });
+
+    ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListServicesCommand) {
+            return {
+                serviceArns: []
+            };
+        }
+
+        throw new Error(`Unexpected ECS command: ${command.constructor.name}`);
+    });
+
+    lambdaSend.callsFake(async (command) => {
+        if (command instanceof lambdaSdk.ListFunctionsCommand) {
+            if (!command.input.Marker) {
+                return {
+                    Functions: [{
+                        FunctionName: 'tak-server-network-prod-letsencrypt',
+                        PackageType: 'Image'
+                    }, {
+                        FunctionName: 'stack-ecr-active',
+                        PackageType: 'Zip'
+                    }],
+                    NextMarker: 'page-2'
+                };
+            }
+
+            assert.equal(command.input.Marker, 'page-2');
+
+            return {
+                Functions: [{
+                    FunctionName: 'other-repository',
+                    PackageType: 'Image'
+                }, {
+                    FunctionName: 'expired-image',
+                    PackageType: 'Image'
+                }, {
+                    FunctionName: 'unresolved',
+                    PackageType: 'Image'
+                }]
+            };
+        }
+
+        if (command instanceof lambdaSdk.GetFunctionCommand) {
+            functionLookups.push(command.input.FunctionName);
+
+            if (command.input.FunctionName === 'tak-server-network-prod-letsencrypt') {
+                return {
+                    Code: {
+                        ImageUri: '123456789012.dkr.ecr.us-east-1.amazonaws.com/stack-takserver:letsencrypt-abc',
+                        ResolvedImageUri: '123456789012.dkr.ecr.us-east-1.amazonaws.com/stack-takserver@sha256:letsencrypt'
+                    }
+                };
+            }
+
+            if (command.input.FunctionName === 'expired-image') {
+                return {
+                    Code: {
+                        ResolvedImageUri: '123456789012.dkr.ecr.us-east-1.amazonaws.com/stack-takserver@sha256:expired'
+                    }
+                };
+            }
+
+            if (command.input.FunctionName === 'unresolved') {
+                return {
+                    Code: {
+                        ImageUri: '123456789012.dkr.ecr.us-east-1.amazonaws.com/stack-takserver:unresolved-abc'
+                    }
+                };
+            }
+
+            return {
+                Code: {
+                    ResolvedImageUri: '123456789012.dkr.ecr.us-east-1.amazonaws.com/ignored@sha256:ignored'
+                }
+            };
+        }
+
+        throw new Error(`Unexpected Lambda command: ${command.constructor.name}`);
+    });
+
+    ecrSend.callsFake(async (command) => {
+        if (command instanceof ecrSdk.DescribeImagesCommand) {
+            if (command.input.imageIds) {
+                const [imageId] = command.input.imageIds;
+
+                if (imageId.imageDigest === 'sha256:expired') {
+                    throw Object.assign(new Error('The image requested does not exist'), {
+                        name: 'ImageNotFoundException'
+                    });
+                }
+
+                return {
+                    imageDetails: [{
+                        imageDigest: imageId.imageDigest || 'sha256:unresolved'
+                    }]
+                };
+            }
+
+            return {
+                imageDetails: [{
+                    imageDigest: 'sha256:previous',
+                    imageTags: ['active-lambda-tak-server-network-prod-letsencrypt']
+                }, {
+                    imageDigest: 'sha256:removed',
+                    imageTags: ['active-lambda-removed-function']
+                }, {
+                    imageDigest: 'sha256:unresolved',
+                    imageTags: ['active-lambda-unresolved', 'unresolved-abc']
+                }]
+            };
+        }
+
+        if (command instanceof ecrSdk.BatchGetImageCommand) {
+            return {
+                images: [{
+                    imageManifest: `manifest-${command.input.imageIds[0].imageDigest}`
+                }]
+            };
+        }
+
+        if (command instanceof ecrSdk.PutImageCommand) {
+            putImageInputs.push(command.input);
+            return {};
+        }
+
+        if (command instanceof ecrSdk.BatchDeleteImageCommand) {
+            deleteInputs.push(command.input.imageIds);
+            return {};
+        }
+
+        throw new Error(`Unexpected ECR command: ${command.constructor.name}`);
+    });
+
+    const result = await handler();
+
+    assert.deepEqual(normalize(result), {
+        functions: 4,
+        repositories: 1,
+        removed: 1,
+        services: 0,
+        updated: 1
+    });
+    assert.deepEqual(functionLookups.sort(), [
+        'expired-image',
+        'other-repository',
+        'tak-server-network-prod-letsencrypt',
+        'unresolved'
+    ]);
+    assert.deepEqual(normalize(putImageInputs), [{
+        repositoryName: 'stack-takserver',
+        imageManifest: 'manifest-sha256:letsencrypt',
+        imageTag: 'active-lambda-tak-server-network-prod-letsencrypt'
+    }]);
+    assert.deepEqual(normalize(deleteInputs), [[{
+        imageTag: 'active-lambda-removed-function'
+    }]]);
 });

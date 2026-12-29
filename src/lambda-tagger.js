@@ -1,8 +1,10 @@
 const { ECSClient, ListServicesCommand, DescribeServicesCommand, DescribeTaskDefinitionCommand } = require('@aws-sdk/client-ecs');
 const { ECRClient, DescribeImagesCommand, BatchGetImageCommand, PutImageCommand, BatchDeleteImageCommand } = require('@aws-sdk/client-ecr');
+const { LambdaClient, ListFunctionsCommand, GetFunctionCommand } = require('@aws-sdk/client-lambda');
 
 const ecs = new ECSClient({});
 const ecr = new ECRClient({});
+const lambda = new LambdaClient({});
 
 const MAX_CONCURRENT_TASK_DEFINITIONS = 5;
 
@@ -191,11 +193,57 @@ async function collectServiceActiveTags(service) {
     return serviceActiveTags;
 }
 
+async function listImageFunctions() {
+    const functions = [];
+    let marker;
+
+    do {
+        const response = await lambda.send(new ListFunctionsCommand({
+            Marker: marker
+        }));
+
+        functions.push(...(response.Functions || []).filter((fn) => fn.PackageType === 'Image'));
+        marker = response.NextMarker;
+    } while (marker);
+
+    return functions;
+}
+
+async function collectFunctionActiveTags(fn) {
+    const response = await lambda.send(new GetFunctionCommand({
+        FunctionName: fn.FunctionName
+    }));
+    const image = parseImageReference(response.Code?.ResolvedImageUri || response.Code?.ImageUri || '');
+
+    if (!image || !repositories.has(image.repository)) {
+        return [];
+    }
+
+    try {
+        return [{
+            imageDigest: await resolveDigest(image.repository, image.reference),
+            imageTag: tagFor('lambda', fn.FunctionName),
+            repository: image.repository
+        }];
+    } catch (error) {
+        if (error.name !== 'ImageNotFoundException') {
+            throw error;
+        }
+
+        console.warn(`Image of function ${fn.FunctionName} is no longer in ${image.repository}: ${image.reference}`);
+        return [];
+    }
+}
+
 async function findDesiredActiveTags() {
     const desiredActiveTags = new Map();
     const serviceArns = await listServices();
     const services = await describeServices(serviceArns);
-    const serviceActiveTags = await mapWithConcurrency(services, MAX_CONCURRENT_TASK_DEFINITIONS, collectServiceActiveTags);
+    const functions = await listImageFunctions();
+    const serviceActiveTags = [
+        ...await mapWithConcurrency(services, MAX_CONCURRENT_TASK_DEFINITIONS, collectServiceActiveTags),
+        ...await mapWithConcurrency(functions, MAX_CONCURRENT_TASK_DEFINITIONS, collectFunctionActiveTags)
+    ];
 
     for (const repositoryActiveTags of serviceActiveTags) {
         for (const repositoryActiveTag of repositoryActiveTags) {
@@ -208,6 +256,7 @@ async function findDesiredActiveTags() {
 
     return {
         desiredActiveTags,
+        functionCount: functions.length,
         serviceCount: serviceArns.length
     };
 }
@@ -285,7 +334,7 @@ async function updateActiveTags(repository, desiredActiveTags) {
 }
 
 exports.handler = async () => {
-    const { desiredActiveTags, serviceCount } = await findDesiredActiveTags();
+    const { desiredActiveTags, functionCount, serviceCount } = await findDesiredActiveTags();
     let updated = 0;
     let removed = 0;
 
@@ -296,6 +345,7 @@ exports.handler = async () => {
     }
 
     return {
+        functions: functionCount,
         repositories: repositories.size,
         removed,
         services: serviceCount,
