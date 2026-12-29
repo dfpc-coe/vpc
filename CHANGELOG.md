@@ -12,6 +12,11 @@
 
 ### Pending Release
 
+### v2.22.0
+
+- :tada: Add `-alarms-high` and `-alarms-low` SNS Topics, exported under those names, for alarms that do not belong to a single service. CloudWatch Alarms and EventBridge rules of the account can publish to them
+- :rocket: The active tagger keeps tagging when a service, function or repository fails, leaves stale tags in place where its view is incomplete, and then fails the run. A failed run raises the `-ecr-active-errors` alarm on the low urgency topic
+
 ### v2.21.0
 
 - :bug: The active tagger covers the `-coturn` repository and the ECS services of every cluster, so the coturn image is no longer expired while in use

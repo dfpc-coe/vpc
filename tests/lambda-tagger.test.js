@@ -388,7 +388,7 @@ test('deletes stale active tags in batches of one hundred', async (t) => {
     assert.deepEqual(normalize(deleteBatches[1][0]), { imageTag: 'active-stale-100' });
 });
 
-test('tags images of Lambda functions and skips images that are gone', async (t) => {
+test('tags images of Lambda functions and reports images that are gone', async (t) => {
     const putImageInputs = [];
     const deleteInputs = [];
     const functionLookups = [];
@@ -535,15 +535,7 @@ test('tags images of Lambda functions and skips images that are gone', async (t)
         throw new Error(`Unexpected ECR command: ${command.constructor.name}`);
     });
 
-    const result = await handler();
-
-    assert.deepEqual(normalize(result), {
-        functions: 4,
-        repositories: 1,
-        removed: 1,
-        services: 0,
-        updated: 1
-    });
+    await assert.rejects(handler(), /Active tags are incomplete: function expired-image image sha256:expired/);
     assert.deepEqual(functionLookups.sort(), [
         'expired-image',
         'other-repository',
@@ -555,9 +547,7 @@ test('tags images of Lambda functions and skips images that are gone', async (t)
         imageManifest: 'manifest-sha256:letsencrypt',
         imageTag: 'active-lambda-tak-server-network-prod-letsencrypt'
     }]);
-    assert.deepEqual(normalize(deleteInputs), [[{
-        imageTag: 'active-lambda-removed-function'
-    }]]);
+    assert.deepEqual(normalize(deleteInputs), []);
 });
 
 test('tags images of services in every cluster', async (t) => {
@@ -672,5 +662,122 @@ test('tags images of services in every cluster', async (t) => {
         repositoryName: 'stack-coturn',
         imageManifest: 'manifest-stack-coturn',
         imageTag: 'active-coturn-api'
+    }]);
+});
+
+test('keeps tagging when a service or repository fails and reports the failure', async (t) => {
+    const putImageInputs = [];
+    const deleteInputs = [];
+
+    const { ecsSend, ecrSend, handler } = setupTest(t, {
+        REPOSITORIES: 'stack-auth,stack-cloudtak-api,stack-frontend'
+    });
+
+    ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListClustersCommand) {
+            return {
+                clusterArns: ['tak-cluster']
+            };
+        }
+
+        if (command instanceof ecsSdk.ListServicesCommand) {
+            return {
+                serviceArns: ['arn:service/auth', 'arn:service/api']
+            };
+        }
+
+        if (command instanceof ecsSdk.DescribeServicesCommand) {
+            return {
+                services: [{
+                    serviceName: 'auth',
+                    taskDefinition: 'taskdef-auth'
+                }, {
+                    serviceName: 'api',
+                    taskDefinition: 'taskdef-api'
+                }]
+            };
+        }
+
+        if (command instanceof ecsSdk.DescribeTaskDefinitionCommand) {
+            const repository = command.input.taskDefinition === 'taskdef-auth' ? 'stack-auth' : 'stack-cloudtak-api';
+
+            return {
+                taskDefinition: {
+                    containerDefinitions: [{
+                        image: `123456789012.dkr.ecr.us-east-1.amazonaws.com/${repository}:abc`,
+                        name: 'api'
+                    }]
+                }
+            };
+        }
+
+        throw new Error(`Unexpected ECS command: ${command.constructor.name}`);
+    });
+
+    ecrSend.callsFake(async (command) => {
+        if (command instanceof ecrSdk.DescribeImagesCommand) {
+            if (command.input.imageIds) {
+                if (command.input.repositoryName === 'stack-auth') {
+                    throw Object.assign(new Error('The image requested does not exist'), {
+                        name: 'ImageNotFoundException'
+                    });
+                }
+
+                return {
+                    imageDetails: [{
+                        imageDigest: 'sha256:api'
+                    }]
+                };
+            }
+
+            if (command.input.repositoryName === 'stack-frontend') {
+                throw new Error('Throttled');
+            }
+
+            return {
+                imageDetails: [{
+                    imageDigest: 'sha256:stale',
+                    imageTags: [`active-stale-${command.input.repositoryName}`]
+                }]
+            };
+        }
+
+        if (command instanceof ecrSdk.BatchGetImageCommand) {
+            return {
+                images: [{
+                    imageManifest: 'manifest-api'
+                }]
+            };
+        }
+
+        if (command instanceof ecrSdk.PutImageCommand) {
+            putImageInputs.push(command.input);
+            return {};
+        }
+
+        if (command instanceof ecrSdk.BatchDeleteImageCommand) {
+            deleteInputs.push(command.input);
+            return {};
+        }
+
+        throw new Error(`Unexpected ECR command: ${command.constructor.name}`);
+    });
+
+    await assert.rejects(handler(), (error) => {
+        assert.match(error.message, /service auth image .*stack-auth:abc/);
+        assert.match(error.message, /repository stack-frontend/);
+        return true;
+    });
+
+    assert.deepEqual(normalize(putImageInputs), [{
+        repositoryName: 'stack-cloudtak-api',
+        imageManifest: 'manifest-api',
+        imageTag: 'active-api-api'
+    }]);
+    assert.deepEqual(normalize(deleteInputs), [{
+        repositoryName: 'stack-cloudtak-api',
+        imageIds: [{
+            imageTag: 'active-stale-stack-cloudtak-api'
+        }]
     }]);
 });

@@ -100,6 +100,35 @@ export default {
                 }
             }
         },
+        ECRActiveTaggerInvokeConfig: {
+            Type: 'AWS::Lambda::EventInvokeConfig',
+            Properties: {
+                FunctionName: cf.ref('ECRActiveTaggerFunction'),
+                Qualifier: '$LATEST',
+                MaximumRetryAttempts: 0
+            }
+        },
+        ECRActiveTaggerErrorAlarm: {
+            Type: 'AWS::CloudWatch::Alarm',
+            Properties: {
+                AlarmName: cf.join([cf.stackName, '-ecr-active-errors']),
+                AlarmDescription: 'The ECR active tagger could not tag every image in use - untagged images expire 30 days after they were pushed',
+                Namespace: 'AWS/Lambda',
+                MetricName: 'Errors',
+                Dimensions: [{
+                    Name: 'FunctionName',
+                    Value: cf.ref('ECRActiveTaggerFunction')
+                }],
+                Statistic: 'Sum',
+                Period: 86400,
+                EvaluationPeriods: 1,
+                Threshold: 1,
+                ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+                TreatMissingData: 'notBreaching',
+                AlarmActions: [cf.ref('AlarmTopicLow')],
+                OKActions: [cf.ref('AlarmTopicLow')]
+            }
+        },
         ECRActiveTaggerSchedule: {
             Type: 'AWS::Events::Rule',
             Properties: {

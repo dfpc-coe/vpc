@@ -52,6 +52,12 @@ async function mapWithConcurrency(items, concurrency, iteratee) {
 
 const repositories = parseRepositories(getRequiredEnv('REPOSITORIES'));
 const imageDigestCache = {};
+let failures = [];
+
+function fail(scope, repository, error) {
+    console.error(`Failed: ${scope}`, error);
+    failures.push({ scope, repository });
+}
 
 function tagFor(serviceName, containerName) {
     return `active-${serviceName}-${containerName}`
@@ -183,9 +189,17 @@ async function fetchManifest(repository, digest) {
 }
 
 async function collectServiceActiveTags(service) {
-    const taskDefinition = await ecs.send(new DescribeTaskDefinitionCommand({
-        taskDefinition: service.taskDefinition
-    }));
+    let taskDefinition;
+
+    try {
+        taskDefinition = await ecs.send(new DescribeTaskDefinitionCommand({
+            taskDefinition: service.taskDefinition
+        }));
+    } catch (error) {
+        fail(`service ${service.serviceName}`, undefined, error);
+        return [];
+    }
+
     const serviceActiveTags = [];
 
     for (const containerDefinition of taskDefinition.taskDefinition?.containerDefinitions || []) {
@@ -195,14 +209,18 @@ async function collectServiceActiveTags(service) {
             continue;
         }
 
-        serviceActiveTags.push({
-            imageDigest: await resolveDigest(image.repository, image.reference),
-            imageTag: tagFor(
-                service.serviceName || taskDefinition.taskDefinition?.family || 'service',
-                containerDefinition.name || 'container'
-            ),
-            repository: image.repository
-        });
+        try {
+            serviceActiveTags.push({
+                imageDigest: await resolveDigest(image.repository, image.reference),
+                imageTag: tagFor(
+                    service.serviceName || taskDefinition.taskDefinition?.family || 'service',
+                    containerDefinition.name || 'container'
+                ),
+                repository: image.repository
+            });
+        } catch (error) {
+            fail(`service ${service.serviceName} image ${containerDefinition.image}`, image.repository, error);
+        }
     }
 
     return serviceActiveTags;
@@ -225,9 +243,17 @@ async function listImageFunctions() {
 }
 
 async function collectFunctionActiveTags(fn) {
-    const response = await lambda.send(new GetFunctionCommand({
-        FunctionName: fn.FunctionName
-    }));
+    let response;
+
+    try {
+        response = await lambda.send(new GetFunctionCommand({
+            FunctionName: fn.FunctionName
+        }));
+    } catch (error) {
+        fail(`function ${fn.FunctionName}`, undefined, error);
+        return [];
+    }
+
     const image = parseImageReference(response.Code?.ResolvedImageUri || response.Code?.ImageUri || '');
 
     if (!image || !repositories.has(image.repository)) {
@@ -241,11 +267,7 @@ async function collectFunctionActiveTags(fn) {
             repository: image.repository
         }];
     } catch (error) {
-        if (error.name !== 'ImageNotFoundException') {
-            throw error;
-        }
-
-        console.warn(`Image of function ${fn.FunctionName} is no longer in ${image.repository}: ${image.reference}`);
+        fail(`function ${fn.FunctionName} image ${image.reference}`, image.repository, error);
         return [];
     }
 }
@@ -255,7 +277,11 @@ async function findDesiredActiveTags() {
     const services = [];
 
     for (const cluster of await listClusters()) {
-        services.push(...await describeServices(cluster, await listServices(cluster)));
+        try {
+            services.push(...await describeServices(cluster, await listServices(cluster)));
+        } catch (error) {
+            fail(`cluster ${cluster}`, undefined, error);
+        }
     }
 
     const functions = await listImageFunctions();
@@ -305,7 +331,7 @@ async function listCurrentActiveTags(repository) {
     return activeTags;
 }
 
-async function updateActiveTags(repository, desiredActiveTags) {
+async function updateActiveTags(repository, desiredActiveTags, removeStale) {
     const currentActiveTags = await listCurrentActiveTags(repository);
     let updated = 0;
     let removed = 0;
@@ -332,7 +358,7 @@ async function updateActiveTags(repository, desiredActiveTags) {
 
     const staleTags = [];
 
-    for (const [imageTag] of currentActiveTags) {
+    for (const [imageTag] of removeStale ? currentActiveTags : []) {
         if (!desiredActiveTags.has(imageTag)) {
             staleTags.push({ imageTag });
         }
@@ -353,21 +379,40 @@ async function updateActiveTags(repository, desiredActiveTags) {
 }
 
 exports.handler = async () => {
+    failures = [];
+
     const { desiredActiveTags, functionCount, serviceCount } = await findDesiredActiveTags();
+    const incomplete = new Set(failures.map((failure) => failure.repository));
     let updated = 0;
     let removed = 0;
 
     for (const repository of repositories) {
-        const result = await updateActiveTags(repository, desiredActiveTags.get(repository) || new Map());
-        updated += result.updated;
-        removed += result.removed;
+        try {
+            const result = await updateActiveTags(
+                repository,
+                desiredActiveTags.get(repository) || new Map(),
+                !incomplete.has(undefined) && !incomplete.has(repository)
+            );
+
+            updated += result.updated;
+            removed += result.removed;
+        } catch (error) {
+            fail(`repository ${repository}`, repository, error);
+        }
     }
 
-    return {
+    const result = {
         functions: functionCount,
         repositories: repositories.size,
         removed,
         services: serviceCount,
         updated
     };
+
+    if (failures.length > 0) {
+        console.log(JSON.stringify(result));
+        throw new Error(`Active tags are incomplete: ${failures.map((failure) => failure.scope).join(', ')}`);
+    }
+
+    return result;
 };

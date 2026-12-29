@@ -9,6 +9,7 @@ import ECSCluster from './lib/ecs-cluster.js';
 import ACM from './lib/acm.js';
 import CloudFormation from './lib/cloudformation.js';
 import Batch from './lib/batch.js';
+import Alarms from './lib/alarms.js';
 
 export default cf.merge({
     Description: 'Template for @tak-ps/vpc',
@@ -92,4 +93,4 @@ export default cf.merge({
             Value: cf.ref('LDAPHostedZone')
         }
     }
-}, VPC, KMS, Connect, ELBLogs, ECSCluster, ECR, ECRLambda, ACM, CloudFormation, Batch);
+}, VPC, KMS, Connect, ELBLogs, ECSCluster, ECR, ECRLambda, ACM, CloudFormation, Batch, Alarms);
