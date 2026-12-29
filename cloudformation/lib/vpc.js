@@ -56,6 +56,7 @@ export default {
         },
         SubnetPrivateA: {
             Type: 'AWS::EC2::Subnet',
+            DependsOn: 'VPCCIDR',
             Properties: {
                 AvailabilityZone: cf.select(0, cf.getAzs(cf.region)),
                 VpcId: cf.ref('VPC'),
@@ -71,6 +72,7 @@ export default {
         },
         SubnetPrivateB: {
             Type: 'AWS::EC2::Subnet',
+            DependsOn: 'VPCCIDR',
             Properties: {
                 AvailabilityZone: cf.select(1, cf.getAzs(cf.region)),
                 VpcId: cf.ref('VPC'),
@@ -194,6 +196,8 @@ export default {
         },
         NatPublicIPA: {
             Type: 'AWS::EC2::EIP',
+            DeletionPolicy: 'Retain',
+            UpdateReplacePolicy: 'Retain',
             DependsOn: 'VPC',
             Properties: {
                 Domain: 'vpc',
@@ -205,6 +209,8 @@ export default {
         },
         NatPublicIPB: {
             Type: 'AWS::EC2::EIP',
+            DeletionPolicy: 'Retain',
+            UpdateReplacePolicy: 'Retain',
             DependsOn: 'VPC',
             Properties: {
                 Domain: 'vpc',

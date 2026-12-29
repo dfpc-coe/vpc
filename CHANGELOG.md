@@ -12,6 +12,13 @@
 
 ### Pending Release
 
+### v2.21.0
+
+- :bug: The active tagger covers the `-coturn` repository and the ECS services of every cluster, so the coturn image is no longer expired while in use
+- :bug: Create the private subnets after the IPv6 CIDR block is associated, which could fail the creation of a new stack
+- :rocket: Retain the NAT Gateway Elastic IPs when they are replaced or the stack is deleted, as they may be allowlisted by external parties
+- :rocket: Block public access on the ELB log bucket
+
 ### v2.20.0
 
 - :rocket: The active tagger also tags images used by Lambda functions (`active-lambda-<function>`) in the stack's ECR repositories, so the lifecycle policy no longer expires them

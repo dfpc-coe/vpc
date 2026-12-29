@@ -63,11 +63,16 @@ test('reconciles active tags, sanitizes names, and removes stale legacy tags', a
     let digestLookups = 0;
 
     const { ecsSend, ecrSend, handler } = setupTest(t, {
-        CLUSTER_NAME: 'tak-cluster',
         REPOSITORIES: ' stack-cloudtak-api , '
     });
 
     ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListClustersCommand) {
+            return {
+                clusterArns: ['tak-cluster']
+            };
+        }
+
         if (command instanceof ecsSdk.ListServicesCommand) {
             assert.equal(command.input.cluster, 'tak-cluster');
 
@@ -211,14 +216,11 @@ test('reconciles active tags, sanitizes names, and removes stale legacy tags', a
 
 test('fails fast when required environment variables are missing or empty', () => {
     assert.throws(() => {
-        loadLambdaTagger({
-            REPOSITORIES: 'stack-cloudtak-api'
-        });
-    }, /Missing required environment variable: CLUSTER_NAME/);
+        loadLambdaTagger({});
+    }, /Missing required environment variable: REPOSITORIES/);
 
     assert.throws(() => {
         loadLambdaTagger({
-            CLUSTER_NAME: 'tak-cluster',
             REPOSITORIES: '   '
         });
     }, /Missing required environment variable: REPOSITORIES/);
@@ -231,11 +233,16 @@ test('skips updates when digest-based image references already match active tags
     const digestLookups = [];
 
     const { ecsSend, ecrSend, handler } = setupTest(t, {
-        CLUSTER_NAME: 'tak-cluster',
         REPOSITORIES: 'stack-auth'
     });
 
     ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListClustersCommand) {
+            return {
+                clusterArns: ['tak-cluster']
+            };
+        }
+
         if (command instanceof ecsSdk.ListServicesCommand) {
             return {
                 serviceArns: ['arn:service/auth']
@@ -328,11 +335,16 @@ test('deletes stale active tags in batches of one hundred', async (t) => {
     const deleteBatches = [];
 
     const { ecsSend, ecrSend, handler } = setupTest(t, {
-        CLUSTER_NAME: 'tak-cluster',
         REPOSITORIES: 'stack-cloudtak-api'
     });
 
     ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListClustersCommand) {
+            return {
+                clusterArns: ['tak-cluster']
+            };
+        }
+
         if (command instanceof ecsSdk.ListServicesCommand) {
             return {
                 serviceArns: []
@@ -382,11 +394,16 @@ test('tags images of Lambda functions and skips images that are gone', async (t)
     const functionLookups = [];
 
     const { ecsSend, ecrSend, lambdaSend, handler } = setupTest(t, {
-        CLUSTER_NAME: 'tak-cluster',
         REPOSITORIES: 'stack-takserver'
     });
 
     ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListClustersCommand) {
+            return {
+                clusterArns: ['tak-cluster']
+            };
+        }
+
         if (command instanceof ecsSdk.ListServicesCommand) {
             return {
                 serviceArns: []
@@ -541,4 +558,119 @@ test('tags images of Lambda functions and skips images that are gone', async (t)
     assert.deepEqual(normalize(deleteInputs), [[{
         imageTag: 'active-lambda-removed-function'
     }]]);
+});
+
+test('tags images of services in every cluster', async (t) => {
+    const putImageInputs = [];
+    const listedClusters = [];
+
+    const { ecsSend, ecrSend, handler } = setupTest(t, {
+        REPOSITORIES: 'stack-cloudtak-api,stack-coturn'
+    });
+
+    ecsSend.callsFake(async (command) => {
+        if (command instanceof ecsSdk.ListClustersCommand) {
+            if (!command.input.nextToken) {
+                return {
+                    clusterArns: ['arn:cluster/stack'],
+                    nextToken: 'page-2'
+                };
+            }
+
+            return {
+                clusterArns: ['arn:cluster/stack-coturn', 'arn:cluster/empty']
+            };
+        }
+
+        if (command instanceof ecsSdk.ListServicesCommand) {
+            listedClusters.push(command.input.cluster);
+
+            if (command.input.cluster === 'arn:cluster/empty') {
+                return {
+                    serviceArns: []
+                };
+            }
+
+            return {
+                serviceArns: [`${command.input.cluster}/service`]
+            };
+        }
+
+        if (command instanceof ecsSdk.DescribeServicesCommand) {
+            const coturn = command.input.cluster === 'arn:cluster/stack-coturn';
+
+            return {
+                services: [{
+                    serviceName: coturn ? 'coturn' : 'api',
+                    taskDefinition: coturn ? 'taskdef-coturn' : 'taskdef-api'
+                }]
+            };
+        }
+
+        if (command instanceof ecsSdk.DescribeTaskDefinitionCommand) {
+            const coturn = command.input.taskDefinition === 'taskdef-coturn';
+
+            return {
+                taskDefinition: {
+                    containerDefinitions: [{
+                        image: `123456789012.dkr.ecr.us-east-1.amazonaws.com/${coturn ? 'stack-coturn' : 'stack-cloudtak-api'}:abc`,
+                        name: 'api'
+                    }]
+                }
+            };
+        }
+
+        throw new Error(`Unexpected ECS command: ${command.constructor.name}`);
+    });
+
+    ecrSend.callsFake(async (command) => {
+        if (command instanceof ecrSdk.DescribeImagesCommand) {
+            if (command.input.imageIds) {
+                return {
+                    imageDetails: [{
+                        imageDigest: `sha256:${command.input.repositoryName}`
+                    }]
+                };
+            }
+
+            return {
+                imageDetails: []
+            };
+        }
+
+        if (command instanceof ecrSdk.BatchGetImageCommand) {
+            return {
+                images: [{
+                    imageManifest: `manifest-${command.input.repositoryName}`
+                }]
+            };
+        }
+
+        if (command instanceof ecrSdk.PutImageCommand) {
+            putImageInputs.push(command.input);
+            return {};
+        }
+
+        throw new Error(`Unexpected ECR command: ${command.constructor.name}`);
+    });
+
+    const result = await handler();
+
+    assert.deepEqual(normalize(result), {
+        functions: 0,
+        repositories: 2,
+        removed: 0,
+        services: 2,
+        updated: 2
+    });
+    assert.deepEqual(listedClusters, ['arn:cluster/stack', 'arn:cluster/stack-coturn', 'arn:cluster/empty']);
+    assert.deepEqual(normalize(putImageInputs), [{
+        repositoryName: 'stack-cloudtak-api',
+        imageManifest: 'manifest-stack-cloudtak-api',
+        imageTag: 'active-api-api'
+    }, {
+        repositoryName: 'stack-coturn',
+        imageManifest: 'manifest-stack-coturn',
+        imageTag: 'active-coturn-api'
+    }]);
 });

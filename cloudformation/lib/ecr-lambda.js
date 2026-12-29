@@ -8,6 +8,7 @@ const repositoryNames = [
     'cloudtak-dji',
     'cloudtak-geofence',
     'cloudtak-media',
+    'coturn',
     'frontend'
 ].map((suffix) => {
     return cf.join([cf.stackName, '-', suffix]);
@@ -51,6 +52,7 @@ export default {
                         }, {
                             Effect: 'Allow',
                             Action: [
+                                'ecs:ListClusters',
                                 'ecs:ListServices',
                                 'ecs:DescribeServices',
                                 'ecs:DescribeTaskDefinition'
@@ -81,7 +83,7 @@ export default {
         ECRActiveTaggerFunction: {
             Type: 'AWS::Lambda::Function',
             Properties: {
-                Description: 'Tag ECR images in use by ECS services and Lambda functions with active-* tags and remove stale active tags',
+                Description: 'Tag ECR images in use by ECS services of any cluster and Lambda functions with active-* tags and remove stale active tags',
                 FunctionName: cf.join([cf.stackName, '-ecr-active']),
                 Handler: 'index.handler',
                 MemorySize: 256,
@@ -90,7 +92,6 @@ export default {
                 Timeout: 300,
                 Environment: {
                     Variables: {
-                        CLUSTER_NAME: cf.ref('ECSCluster'),
                         REPOSITORIES: cf.join(',', repositoryNames)
                     }
                 },

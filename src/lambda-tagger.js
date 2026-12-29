@@ -1,4 +1,4 @@
-const { ECSClient, ListServicesCommand, DescribeServicesCommand, DescribeTaskDefinitionCommand } = require('@aws-sdk/client-ecs');
+const { ECSClient, ListClustersCommand, ListServicesCommand, DescribeServicesCommand, DescribeTaskDefinitionCommand } = require('@aws-sdk/client-ecs');
 const { ECRClient, DescribeImagesCommand, BatchGetImageCommand, PutImageCommand, BatchDeleteImageCommand } = require('@aws-sdk/client-ecr');
 const { LambdaClient, ListFunctionsCommand, GetFunctionCommand } = require('@aws-sdk/client-lambda');
 
@@ -50,7 +50,6 @@ async function mapWithConcurrency(items, concurrency, iteratee) {
     return results;
 }
 
-const cluster = getRequiredEnv('CLUSTER_NAME');
 const repositories = parseRepositories(getRequiredEnv('REPOSITORIES'));
 const imageDigestCache = {};
 
@@ -62,7 +61,23 @@ function tagFor(serviceName, containerName) {
         .slice(0, 120);
 }
 
-async function listServices() {
+async function listClusters() {
+    const clusterArns = [];
+    let nextToken;
+
+    do {
+        const response = await ecs.send(new ListClustersCommand({
+            nextToken
+        }));
+
+        clusterArns.push(...(response.clusterArns || []));
+        nextToken = response.nextToken;
+    } while (nextToken);
+
+    return clusterArns;
+}
+
+async function listServices(cluster) {
     const serviceArns = [];
     let nextToken;
 
@@ -80,7 +95,7 @@ async function listServices() {
     return serviceArns;
 }
 
-async function describeServices(serviceArns) {
+async function describeServices(cluster, serviceArns) {
     const services = [];
 
     for (let index = 0; index < serviceArns.length; index += 10) {
@@ -237,8 +252,12 @@ async function collectFunctionActiveTags(fn) {
 
 async function findDesiredActiveTags() {
     const desiredActiveTags = new Map();
-    const serviceArns = await listServices();
-    const services = await describeServices(serviceArns);
+    const services = [];
+
+    for (const cluster of await listClusters()) {
+        services.push(...await describeServices(cluster, await listServices(cluster)));
+    }
+
     const functions = await listImageFunctions();
     const serviceActiveTags = [
         ...await mapWithConcurrency(services, MAX_CONCURRENT_TASK_DEFINITIONS, collectServiceActiveTags),
@@ -257,7 +276,7 @@ async function findDesiredActiveTags() {
     return {
         desiredActiveTags,
         functionCount: functions.length,
-        serviceCount: serviceArns.length
+        serviceCount: services.length
     };
 }
 

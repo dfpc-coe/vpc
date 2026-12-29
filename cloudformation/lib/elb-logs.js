@@ -6,6 +6,12 @@ export default {
             Type: 'AWS::S3::Bucket',
             Properties: {
                 BucketName: cf.join('-', [cf.stackName, cf.accountId, cf.region]),
+                PublicAccessBlockConfiguration: {
+                    BlockPublicAcls: true,
+                    BlockPublicPolicy: true,
+                    IgnorePublicAcls: true,
+                    RestrictPublicBuckets: true
+                },
                 LifecycleConfiguration: {
                     Rules: [{
                         Id: 'MonthlyDelete',
