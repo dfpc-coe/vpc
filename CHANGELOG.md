@@ -12,6 +12,10 @@
 
 ### Pending Release
 
+### v2.22.2
+
+- :rocket: Allow Lambda functions of the account to pull from the `-takserver` repository, which now also holds the tak-infra Let's Encrypt Lambda image
+
 ### v2.22.1
 
 - :bug: Give each alarm SNS Topic its own policy, as SNS rejects a policy statement that names more than one topic and the `v2.22.0` stack update rolled back
